@@ -1,0 +1,33 @@
+version: '3.8'
+
+services:
+  event-engine:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: event-engine-service
+    environment:
+      TASK_QUEUE_URL: "http://task-queue:8080"
+      HTTP_PORT: "8081"
+      METRICS_PORT: "9091"
+      INGEST_BUFFER_SIZE: "1000"
+      VALIDATION_WORKERS: "5"
+      ENRICHMENT_WORKERS: "5"
+      RULE_WORKERS: "10"
+      PUBLISH_WORKERS: "5"
+      PROCESSING_TIMEOUT: "30s"
+      SHUTDOWN_TIMEOUT: "30s"
+      ENVIRONMENT: "development"
+    ports:
+      - "8081:8081"
+      - "9091:9091"
+    depends_on:
+      - task-queue
+    restart: unless-stopped
+    networks:
+      - realtime-network
+
+networks:
+  realtime-network:
+    external: true
+    name: task-queue_task-queue-network

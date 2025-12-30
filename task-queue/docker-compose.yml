@@ -1,0 +1,69 @@
+version: '3.8'
+
+services:
+  postgres:
+    image: postgres:15-alpine
+    container_name: task-queue-postgres
+    environment:
+      POSTGRES_DB: taskqueue
+      POSTGRES_USER: taskqueue
+      POSTGRES_PASSWORD: taskqueue_password
+      POSTGRES_INITDB_ARGS: "-E UTF8"
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./internal/store/postgres/migrations:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U taskqueue"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - task-queue-network
+
+  task-queue:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: task-queue-service
+    environment:
+      DATABASE_URL: "postgres://taskqueue:taskqueue_password@postgres:5432/taskqueue?sslmode=disable"
+      HTTP_PORT: "8080"
+      METRICS_PORT: "9090"
+      WORKER_COUNT: "10"
+      POLL_INTERVAL: "1s"
+      JOB_TIMEOUT: "5m"
+      SHUTDOWN_TIMEOUT: "30s"
+      ENVIRONMENT: "development"
+    ports:
+      - "8080:8080"
+      - "9090:9090"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - task-queue-network
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: task-queue-prometheus
+    volumes:
+      - ./deployments/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus_data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+    ports:
+      - "9091:9090"
+    networks:
+      - task-queue-network
+
+volumes:
+  postgres_data:
+  prometheus_data:
+
+networks:
+  task-queue-network:
+    driver: bridge

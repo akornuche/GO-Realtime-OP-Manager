@@ -1,0 +1,69 @@
+version: '3.8'
+
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: api-gateway-redis
+    ports:
+      - "6379:6379"
+    networks:
+      - realtime-ops
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  api-gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: api-gateway
+    ports:
+      - "8080:8080"  # Main API
+      - "9090:9090"  # Metrics
+    environment:
+      - SERVER_PORT=8080
+      - METRICS_PORT=9090
+      - ENVIRONMENT=production
+      - LOG_LEVEL=info
+      
+      # Authentication
+      - ENABLE_AUTHENTICATION=true
+      - JWT_SECRET=${JWT_SECRET:-change-this-secret-in-production}
+      - JWT_EXPIRATION_HOURS=24
+      
+      # Rate Limiting
+      - ENABLE_RATE_LIMITING=true
+      - RATE_LIMIT_PER_MINUTE=60
+      - REDIS_ADDR=redis:6379
+      
+      # Service Endpoints (Docker network)
+      - TASK_QUEUE_URL=http://task-queue:8080
+      - EVENT_ENGINE_URL=http://event-engine:8081
+      - WEBSOCKET_URL=http://websocket-server:8082
+      
+      # Proxy Settings
+      - PROXY_TIMEOUT=30s
+      - ENABLE_CIRCUIT_BREAKER=true
+      - CIRCUIT_BREAKER_THRESHOLD=5
+      - CIRCUIT_BREAKER_TIMEOUT=60s
+      
+      # CORS
+      - ENABLE_CORS=true
+      - CORS_ALLOW_ORIGINS=*
+    depends_on:
+      - redis
+    networks:
+      - realtime-ops
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+networks:
+  realtime-ops:
+    external: true

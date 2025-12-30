@@ -1,0 +1,36 @@
+version: '3.8'
+
+services:
+  websocket-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: websocket-server
+    ports:
+      - "8082:8082"  # WebSocket server
+      - "8083:8083"  # Publish API
+      - "9092:9092"  # Metrics
+    environment:
+      - SERVER_PORT=8082
+      - METRICS_PORT=9092
+      - ENVIRONMENT=production
+      - LOG_LEVEL=info
+      - MAX_CONNECTIONS=10000
+      - CONNECTION_BUFFER_SIZE=256
+      - BROADCAST_WORKERS=10
+      - BROADCAST_BUFFER_SIZE=1000
+      - WS_PING_INTERVAL=30s
+      - WS_PONG_WAIT=60s
+      - SLOW_CONSUMER_THRESHOLD=5s
+    networks:
+      - realtime-ops
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:8082/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+networks:
+  realtime-ops:
+    external: true

@@ -1,0 +1,217 @@
+version: '3.8'
+
+services:
+  # PostgreSQL for Task Queue
+  postgres:
+    image: postgres:15-alpine
+    container_name: realtime-ops-postgres
+    environment:
+      POSTGRES_DB: taskqueue
+      POSTGRES_USER: taskqueue
+      POSTGRES_PASSWORD: taskqueue123
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - realtime-ops
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U taskqueue"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Redis for API Gateway rate limiting
+  redis:
+    image: redis:7-alpine
+    container_name: realtime-ops-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - realtime-ops
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Phase 1: Task Queue Service
+  task-queue:
+    build:
+      context: ./task-queue
+      dockerfile: Dockerfile
+    container_name: realtime-ops-task-queue
+    environment:
+      - ENVIRONMENT=production
+      - SERVER_PORT=8080
+      - METRICS_PORT=9091
+      - DATABASE_URL=postgres://taskqueue:taskqueue123@postgres:5432/taskqueue?sslmode=disable
+      - DATABASE_HOST=postgres
+      - DATABASE_PORT=5432
+      - DATABASE_NAME=taskqueue
+      - DATABASE_USER=taskqueue
+      - DATABASE_PASSWORD=taskqueue123
+      - DATABASE_SSL_MODE=disable
+      - DATABASE_MAX_OPEN_CONNS=25
+      - DATABASE_MAX_IDLE_CONNS=5
+      - WORKER_COUNT=10
+      - JOB_POLL_INTERVAL=5s
+      - JOB_CLAIM_TIMEOUT=30s
+      - MAX_RETRIES=3
+      - RETRY_BASE_DELAY=5s
+    ports:
+      - "8001:8080"
+      - "9091:9091"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - realtime-ops
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # Phase 2: Event Engine Service
+  event-engine:
+    build:
+      context: ./event-engine
+      dockerfile: Dockerfile
+    container_name: realtime-ops-event-engine
+    environment:
+      - ENVIRONMENT=production
+      - SERVER_PORT=8081
+      - METRICS_PORT=9092
+      - TASK_QUEUE_URL=http://task-queue:8080
+      - PIPELINE_BUFFER_SIZE=100
+      - PIPELINE_WORKER_COUNT=10
+      - ENABLE_TASK_QUEUE_INTEGRATION=true
+      - ENABLE_WEBSOCKET_INTEGRATION=true
+      - WEBSOCKET_URL=http://websocket-server:8082
+    ports:
+      - "8002:8081"
+      - "9092:9092"
+    depends_on:
+      - task-queue
+    networks:
+      - realtime-ops
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8081/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
+  # Phase 3: WebSocket Server
+  websocket-server:
+    build:
+      context: ./websocket-server
+      dockerfile: Dockerfile
+    container_name: realtime-ops-websocket
+    environment:
+      - ENVIRONMENT=production
+      - SERVER_PORT=8082
+      - METRICS_PORT=9093
+      - MAX_CONNECTIONS=10000
+      - BROADCASTER_BUFFER_SIZE=100
+      - BROADCASTER_WORKER_COUNT=50
+      - CONNECTION_BUFFER_SIZE=100
+      - PING_PERIOD=54s
+      - PONG_WAIT=60s
+      - WRITE_WAIT=10s
+    ports:
+      - "8003:8082"
+      - "9093:9093"
+    networks:
+      - realtime-ops
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9093/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
+  # Phase 4: API Gateway
+  api-gateway:
+    build:
+      context: ./api-gateway
+      dockerfile: Dockerfile
+    container_name: realtime-ops-gateway
+    environment:
+      - ENVIRONMENT=production
+      - SERVER_PORT=8080
+      - METRICS_PORT=9090
+      - JWT_SECRET=your-super-secret-jwt-key-change-this-in-production-min-32-chars
+      - JWT_EXPIRATION_HOURS=24
+      - ENABLE_AUTHENTICATION=true
+      - ENABLE_RATE_LIMITING=true
+      - RATE_LIMIT_PER_MINUTE=60
+      - RATE_LIMIT_BURST=10
+      - REDIS_ADDR=redis:6379
+      - REDIS_DB=0
+      - TASK_QUEUE_URL=http://task-queue:8080
+      - EVENT_ENGINE_URL=http://event-engine:8081
+      - WEBSOCKET_URL=http://websocket-server:8082
+      - PROXY_TIMEOUT=30s
+      - ENABLE_CIRCUIT_BREAKER=true
+      - CIRCUIT_BREAKER_THRESHOLD=5
+      - CIRCUIT_BREAKER_TIMEOUT=60s
+      - ENABLE_CORS=true
+      - CORS_ALLOW_ORIGINS=http://localhost:3000,http://localhost:3001,http://127.0.0.1:3000,http://127.0.0.1:3001
+      - CORS_ALLOW_METHODS=GET,POST,PUT,DELETE,OPTIONS
+      - CORS_ALLOW_HEADERS=Content-Type,Authorization,X-API-Key,X-Trace-ID
+    ports:
+      - "8080:8080"
+      - "9090:9090"
+    depends_on:
+      redis:
+        condition: service_healthy
+      task-queue:
+        condition: service_healthy
+      event-engine:
+        condition: service_healthy
+      websocket-server:
+        condition: service_healthy
+    networks:
+      - realtime-ops
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # Phase 5: Frontend Dashboard
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: realtime-ops-frontend
+    ports:
+      - "3000:3000"
+    environment:
+      - NEXT_PUBLIC_API_URL=http://localhost:8080
+    networks:
+      - realtime-ops
+    restart: unless-stopped
+    depends_on:
+      - api-gateway
+
+networks:
+  realtime-ops:
+    driver: bridge
+    name: realtime-ops
+
+volumes:
+  postgres_data:
+    name: realtime-ops-postgres-data
+  redis_data:
+    name: realtime-ops-redis-data

@@ -1,0 +1,11 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: 'task-queue'
+    static_configs:
+      - targets: ['task-queue:9090']
+        labels:
+          service: 'task-queue'
+          environment: 'development'
